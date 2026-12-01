@@ -86,6 +86,24 @@ func (smartEvse *SmartEVSE) s2Controlled() bool {
 	return smartEvse.s2.command != nil
 }
 
+// handleFirmwareResume handles the firmware leaving Pause on its own, e.g. an
+// OCPP (auto) authorize on plug-in. In Auto mode an S2 Standby (or a new
+// session waiting for the CEM) is re-asserted; otherwise the strategy of the
+// managed mode is restored.
+func (smartEvse *SmartEVSE) handleFirmwareResume(mode string) {
+	smartEvse.s2.userPaused = false
+	s2Standby := smartEvse.s2.paused || (smartEvse.s2.command != nil && !smartEvse.s2.command.Charge)
+	if smartEvse.effectiveManagedMode() == victron.EV_Mode_Auto && s2Standby {
+		log.Printf("S2 %s: charger resumed to %s while S2 holds Standby, pausing again", smartEvse.Name, mode)
+		smartEvse.s2.paused = true
+		smartEvse.requestRunningMode("Pause")
+		return
+	}
+	if target := smartEvse.targetStrategyForManagedMode(); target != "" && target != mode {
+		smartEvse.requestRunningMode(target)
+	}
+}
+
 func (smartEvse *SmartEVSE) updatePhaseCurrent(index int, currentA float64) {
 	if index < 0 || index >= len(smartEvse.s2.phaseCurrents) {
 		return

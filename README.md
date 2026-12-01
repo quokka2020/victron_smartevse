@@ -258,6 +258,7 @@ S2 only controls the charger while Victron `/Mode` is `Auto`. Instructions are r
 - `/StartStop=Stop` by the user wins: S2 charge requests are not applied until `/StartStop=Start`.
 - On plug-in in Auto mode, the charger pauses and reports Standby to an active S2 controller, which can then issue a new charge instruction. If the previous S2 mode was charging, the min-off timer applies. The S2 session stays connected; Dynamic ESS may resend a stale setpoint if its own schedule state has not been refreshed.
 - AutoStart continues to control plug-in behavior in Manual mode. In Auto mode, the charger starts paused regardless of AutoStart, including when no S2 controller is connected.
+- If the SmartEVSE leaves `Pause` on its own (OCPP (auto) authorize, access button, RFID, ...), the Victron `/Mode` is kept. In Auto mode, a pause held by S2 Standby (or by a new session waiting for the CEM) is re-applied.
 - **Release**: when the CEM disconnects, the keep-alive watchdog fires, the CEM selects `NOT_CONTROLABLE`, or `/Mode` leaves `Auto`, the override is cleared. A pause caused by S2 is lifted, and the charger returns to normal `Auto` (SmartEVSE `Solar`). Returning to `Auto` while a CEM is connected re-applies the active S2 mode.
 
 **Phases**
