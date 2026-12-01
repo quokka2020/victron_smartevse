@@ -524,10 +524,15 @@ func (smartEvse *SmartEVSE) mqttReceived(topic string, value string) {
 	case "Error":
 	case "Mode":
 		previousMode := smartEvse.mode
+		previousStrategy := smartEvse.activeStrategyMode
 		smartEvse.applyRunningModeLocally(value)
 		if isStrategyMode(value) {
-			unchanged := smartEvse.managedModeKnown && canonicalizeSmartEVSEMode(previousMode) == canonicalizeSmartEVSEMode(value)
-			if !unchanged && !(smartEvse.managedModeKnown && smartEvse.targetStrategyForManagedMode() == canonicalizeSmartEVSEMode(value)) {
+			mode := canonicalizeSmartEVSEMode(value)
+			if smartEvse.managedModeKnown && !isStrategyMode(previousMode) && previousStrategy == mode {
+				// The firmware left Pause/Off on its own (OCPP authorize, button, RFID, ...);
+				// that is not a strategy change, so keep the managed mode.
+				smartEvse.handleFirmwareResume(mode)
+			} else if unchanged := smartEvse.managedModeKnown && canonicalizeSmartEVSEMode(previousMode) == mode; !unchanged && !(smartEvse.managedModeKnown && smartEvse.targetStrategyForManagedMode() == mode) {
 				smartEvse.managedMode = smartEvse.managedModeFromRuntime()
 				smartEvse.managedModeKnown = true
 			}
