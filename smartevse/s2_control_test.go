@@ -120,6 +120,53 @@ func TestAutoPlugInPausesUntilS2ChargeCommand(t *testing.T) {
 	}
 }
 
+func TestFirmwareResumeAfterAutoPlugInKeepsAutoAndStandby(t *testing.T) {
+	evse, charger, _, messages := newS2TestEV(t)
+	evse.s2ControlCallback(victron.S2ChargeCommand{Charge: true, CurrentA: 16})
+	evse.mqttReceived("SmartEVSE/Mode", "Smart")
+	evse.s2ControlCallback(victron.S2ChargeCommand{Charge: false})
+	evse.mqttReceived("SmartEVSE/Mode", "Pause")
+	evse.mqttReceived("SmartEVSE/EVPlugState", "Disconnected")
+	evse.mqttReceived("SmartEVSE/EVPlugState", "Connected")
+	evse.s2ControlCallback(victron.S2ChargeCommand{Charge: false})
+
+	// The firmware leaves Pause on its own, e.g. an OCPP (auto) authorize.
+	evse.mqttReceived("SmartEVSE/Mode", "Smart")
+
+	assert.Equal(t, victron.EV_Mode_Auto, charger.Mode())
+	assert.Equal(t, []string{"Smart", "Pause", "Pause"}, publishedTo(*messages, "SmartEVSE/Set/Mode"))
+	assert.True(t, evse.isPaused())
+	assert.True(t, evse.s2Controlled())
+}
+
+func TestFirmwareResumeDuringS2ChargeKeepsAuto(t *testing.T) {
+	evse, charger, fakeConn, messages := newS2TestEV(t)
+	evse.s2ControlCallback(victron.S2ChargeCommand{Charge: true, CurrentA: 10})
+	evse.mqttReceived("SmartEVSE/Mode", "Smart")
+	evse.startStopChangedCallback(victron.EvStartStopStop)
+	evse.mqttReceived("SmartEVSE/Mode", "Pause")
+
+	evse.mqttReceived("SmartEVSE/Mode", "Smart")
+
+	assert.Equal(t, victron.EV_Mode_Auto, charger.Mode())
+	assert.Equal(t, []string{"Smart", "Pause"}, publishedTo(*messages, "SmartEVSE/Set/Mode"))
+	assert.False(t, evse.s2.userPaused)
+	assert.Equal(t, int32(victron.EvStartStopStart), requirePathValue[int32](t, "/StartStop", fakeConn))
+}
+
+func TestFirmwareResumeInManualKeepsManual(t *testing.T) {
+	evse, charger, _, messages := newS2TestEV(t, func(ev *SmartEVSE) {
+		ev.mode = "Pause"
+		ev.activeStrategyMode = "Smart"
+		ev.managedMode = victron.EV_Mode_Manual
+	})
+
+	evse.mqttReceived("SmartEVSE/Mode", "Smart")
+
+	assert.Equal(t, victron.EV_Mode_Manual, charger.Mode())
+	assert.Empty(t, publishedTo(*messages, "SmartEVSE/Set/Mode"))
+}
+
 func TestAutoPlugInWithoutS2StaysPaused(t *testing.T) {
 	evse, _, _, messages := newS2TestEV(t)
 	evse.mqttReceived("SmartEVSE/EVPlugState", "Disconnected")
