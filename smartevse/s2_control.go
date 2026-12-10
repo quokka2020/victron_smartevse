@@ -109,6 +109,7 @@ func (smartEvse *SmartEVSE) updatePhaseCurrent(index int, currentA float64) {
 		return
 	}
 	smartEvse.s2.phaseCurrents[index] = currentA
+	smartEvse.updateIdle()
 	smartEvse.detectPhases()
 }
 
@@ -141,6 +142,7 @@ func (smartEvse *SmartEVSE) detectPhases() {
 func (smartEvse *SmartEVSE) resetPhasesOnUnplug() {
 	smartEvse.s2.candidatePhases = 0
 	smartEvse.s2.phaseCurrents = [3]float64{}
+	smartEvse.idleSince = time.Time{}
 	if smartEvse.victronEvcs == nil || smartEvse.victronEvcs.RememberEvPhases() {
 		return
 	}

@@ -66,6 +66,13 @@ var ev_status = map[EV_Status]string{
 	EV_Status_Stop_charging:        "Stop charging",
 }
 
+func (s EV_Status) String() string {
+	if text, ok := ev_status[s]; ok {
+		return text
+	}
+	return fmt.Sprintf("Status(%d)", int32(s))
+}
+
 type EvStatusBusItem struct {
 	busItemImpl
 	status EV_Status

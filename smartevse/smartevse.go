@@ -56,8 +56,21 @@ type SmartEVSE struct {
 	sessionTime     float64
 	lastSessionTime float64
 
+	// idleSince is when all phase currents dropped to (near) zero, zero while
+	// current flows or after a State/Mode change. Used to detect a full car.
+	idleSince time.Time
+	// status is the last /Status sent to Victron, valid when statusKnown.
+	status      victron.EV_Status
+	statusKnown bool
+
 	s2 s2State
 }
+
+// chargedIdleAfter is how long a charger in the Charging state must see no
+// current before the car is reported as Charged (full). The SmartEVSE has no
+// "charged" state of its own: a full car that stays in CP state C keeps the
+// firmware in Charging while drawing nothing.
+const chargedIdleAfter = 5 * time.Minute
 
 var smartevseIps = util.GetEnv("SMARTEVSE_IPS", "")
 
@@ -352,6 +365,9 @@ func (smartEvse *SmartEVSE) deriveStatus() victron.EV_Status {
 	case strings.Contains(state, "charged"):
 		return victron.EV_Status_Charged
 	case strings.Contains(state, "charging") && !strings.Contains(state, "stopped") && !strings.Contains(state, "stop charging"):
+		if smartEvse.idleFor(chargedIdleAfter) {
+			return victron.EV_Status_Charged
+		}
 		return victron.EV_Status_Charging
 	case strings.Contains(state, "no power available") && solarStrategy:
 		return victron.EV_Status_Waiting_for_sun
@@ -383,7 +399,44 @@ func (smartEvse *SmartEVSE) syncVictronState() {
 		smartEvse.victronEvcs.SetStartStop(victron.EvStartStopStart)
 	}
 	// AutoStart is managed internally by Victron - set via callbacks in ev.go
-	smartEvse.victronEvcs.SetStatus(smartEvse.deriveStatus())
+	smartEvse.setStatus(smartEvse.deriveStatus())
+}
+
+// refreshStatus re-derives /Status after a measurement and only sends it when
+// it changed, so the idle timeout is picked up without a timer.
+func (smartEvse *SmartEVSE) refreshStatus() {
+	if smartEvse.victronEvcs == nil {
+		return
+	}
+	if status := smartEvse.deriveStatus(); !smartEvse.statusKnown || status != smartEvse.status {
+		smartEvse.setStatus(status)
+	}
+}
+
+func (smartEvse *SmartEVSE) setStatus(status victron.EV_Status) {
+	if !smartEvse.statusKnown || status != smartEvse.status {
+		log.Printf("%s: status %v -> %v (state=%q plug=%q mode=%q)", smartEvse.Name, smartEvse.status, status, smartEvse.state, smartEvse.evPlugState, smartEvse.mode)
+	}
+	smartEvse.status = status
+	smartEvse.statusKnown = true
+	smartEvse.victronEvcs.SetStatus(status)
+}
+
+// updateIdle tracks since when no phase draws current.
+func (smartEvse *SmartEVSE) updateIdle() {
+	for _, current := range smartEvse.s2.phaseCurrents {
+		if current > phaseActiveCurrentA {
+			smartEvse.idleSince = time.Time{}
+			return
+		}
+	}
+	if smartEvse.idleSince.IsZero() {
+		smartEvse.idleSince = smartEvse.s2Now()
+	}
+}
+
+func (smartEvse *SmartEVSE) idleFor(d time.Duration) bool {
+	return !smartEvse.idleSince.IsZero() && smartEvse.s2Now().Sub(smartEvse.idleSince) >= d
 }
 
 func (smartEvse *SmartEVSE) publishFullTopic(topic, payload string) {
@@ -511,6 +564,10 @@ func (smartEvse *SmartEVSE) mqttReceived(topic string, value string) {
 	case "Access":
 		smartEvse.access = value
 	case "State":
+		if value != smartEvse.state {
+			log.Printf("%s: SmartEVSE state %q -> %q", smartEvse.Name, smartEvse.state, value)
+			smartEvse.idleSince = time.Time{}
+		}
 		smartEvse.state = value
 		updateState = true
 	case "EVPlugState":
@@ -525,6 +582,9 @@ func (smartEvse *SmartEVSE) mqttReceived(topic string, value string) {
 	case "Mode":
 		previousMode := smartEvse.mode
 		previousStrategy := smartEvse.activeStrategyMode
+		if canonicalizeSmartEVSEMode(value) != canonicalizeSmartEVSEMode(previousMode) {
+			smartEvse.idleSince = time.Time{}
+		}
 		smartEvse.applyRunningModeLocally(value)
 		if isStrategyMode(value) {
 			mode := canonicalizeSmartEVSEMode(value)
@@ -596,6 +656,7 @@ func (smartEvse *SmartEVSE) mqttReceived(topic string, value string) {
 	case "ESPTemp":
 		smartEvse.victronEvcs.SetTemperature(i)
 	}
+	smartEvse.refreshStatus()
 }
 
 func (smartEvse *SmartEVSE) setSessionTime() {
