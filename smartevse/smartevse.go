@@ -59,6 +59,13 @@ type SmartEVSE struct {
 	// idleSince is when all phase currents dropped to (near) zero, zero while
 	// current flows or after a State/Mode change. Used to detect a full car.
 	idleSince time.Time
+	// carDeclined is true when the car refused current the SmartEVSE offered,
+	// typically because it is full:
+	//   - "Charging" -> "Connected to EV": the car ended charging (C -> B).
+	//     The SmartEVSE stopping goes via "Charging Stopped"/"Stop Charging".
+	//   - "Activate" -> "Connected to EV": the SmartEVSE woke the car after it
+	//     stayed in B, and it still did not start.
+	carDeclined bool
 	// status is the last /Status sent to Victron, valid when statusKnown.
 	status      victron.EV_Status
 	statusKnown bool
@@ -348,6 +355,27 @@ func (smartEvse *SmartEVSE) isPaused() bool {
 	return isPauseMode(smartEvse.mode)
 }
 
+// isActiveChargingState reports whether a (lower-cased) SmartEVSE State means
+// the contactor is on: "Charging", but not "Charging Stopped"/"Stop Charging".
+func isActiveChargingState(state string) bool {
+	return strings.Contains(state, "charging") && !strings.Contains(state, "stopped") && !strings.Contains(state, "stop charging")
+}
+
+// carDeclinedCharge decides the carDeclined flag for a State change from
+// previous to next. A wake-up attempt ("Activate") keeps the flag as is.
+func carDeclinedCharge(previous, next string, declined bool) bool {
+	previous = strings.ToLower(strings.TrimSpace(previous))
+	next = strings.ToLower(strings.TrimSpace(next))
+	switch {
+	case strings.Contains(next, "connected to ev"):
+		return isActiveChargingState(previous) || strings.Contains(previous, "activate")
+	case strings.Contains(next, "activate"):
+		return declined
+	default:
+		return false
+	}
+}
+
 func (smartEvse *SmartEVSE) deriveStatus() victron.EV_Status {
 	if smartEvse.evPlugState == "Disconnected" {
 		return victron.EV_Status_Disconnected
@@ -364,7 +392,7 @@ func (smartEvse *SmartEVSE) deriveStatus() victron.EV_Status {
 		return victron.EV_Status_Waiting_for_RFID
 	case strings.Contains(state, "charged"):
 		return victron.EV_Status_Charged
-	case strings.Contains(state, "charging") && !strings.Contains(state, "stopped") && !strings.Contains(state, "stop charging"):
+	case isActiveChargingState(state):
 		if smartEvse.idleFor(chargedIdleAfter) {
 			return victron.EV_Status_Charged
 		}
@@ -375,6 +403,8 @@ func (smartEvse *SmartEVSE) deriveStatus() victron.EV_Status {
 		return victron.EV_Status_Waiting_for_sun
 	case strings.Contains(state, "ready to charge"):
 		return victron.EV_Status_Waiting_for_start
+	case (strings.Contains(state, "connected to ev") || strings.Contains(state, "activate")) && smartEvse.carDeclined:
+		return victron.EV_Status_Charged
 	case strings.Contains(state, "connected to ev"):
 		return victron.EV_Status_Connected
 	case strings.Contains(state, "charging stopped") && solarStrategy:
@@ -567,6 +597,7 @@ func (smartEvse *SmartEVSE) mqttReceived(topic string, value string) {
 		if value != smartEvse.state {
 			log.Printf("%s: SmartEVSE state %q -> %q", smartEvse.Name, smartEvse.state, value)
 			smartEvse.idleSince = time.Time{}
+			smartEvse.carDeclined = carDeclinedCharge(smartEvse.state, value, smartEvse.carDeclined)
 		}
 		smartEvse.state = value
 		updateState = true

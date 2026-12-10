@@ -143,6 +143,7 @@ func (smartEvse *SmartEVSE) resetPhasesOnUnplug() {
 	smartEvse.s2.candidatePhases = 0
 	smartEvse.s2.phaseCurrents = [3]float64{}
 	smartEvse.idleSince = time.Time{}
+	smartEvse.carDeclined = false
 	if smartEvse.victronEvcs == nil || smartEvse.victronEvcs.RememberEvPhases() {
 		return
 	}

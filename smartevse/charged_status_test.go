@@ -74,6 +74,63 @@ func TestChargedIdleTrackingResetsOnUnplugAndStateChange(t *testing.T) {
 	assert.Equal(t, victron.EV_Status_Charged, statusOf(t, fakeConn))
 }
 
+// Sequence from a real log: current is offered, the car stays in B, the
+// SmartEVSE tries to wake it ("Activate") and the car still declines.
+func TestCarDecliningAfterActivationIsReportedCharged(t *testing.T) {
+	evse, fakeConn, _ := newChargedTestEV(t)
+
+	evse.mqttReceived("SmartEVSE/State", "Charging Stopped")
+	evse.mqttReceived("SmartEVSE/State", "Connected to EV")
+	evse.mqttReceived("SmartEVSE/State", "Activate")
+	assert.Equal(t, victron.EV_Status_Connected, statusOf(t, fakeConn))
+
+	evse.mqttReceived("SmartEVSE/State", "Connected to EV")
+	assert.Equal(t, victron.EV_Status_Charged, statusOf(t, fakeConn))
+
+	// a further wake-up attempt does not flicker the status
+	evse.mqttReceived("SmartEVSE/State", "Activate")
+	assert.Equal(t, victron.EV_Status_Charged, statusOf(t, fakeConn))
+	evse.mqttReceived("SmartEVSE/State", "Connected to EV")
+	assert.Equal(t, victron.EV_Status_Charged, statusOf(t, fakeConn))
+
+	// the wake-up worked after all
+	evse.mqttReceived("SmartEVSE/State", "Activate")
+	evse.mqttReceived("SmartEVSE/State", "Charging")
+	assert.Equal(t, victron.EV_Status_Charging, statusOf(t, fakeConn))
+}
+
+// Sequence from a real log: the car briefly accepts charge and then ends the
+// session itself (C -> B) because it is full.
+func TestCarEndingChargeItselfIsReportedCharged(t *testing.T) {
+	evse, fakeConn, _ := newChargedTestEV(t)
+
+	evse.mqttReceived("SmartEVSE/State", "Charging Stopped")
+	evse.mqttReceived("SmartEVSE/State", "Connected to EV")
+	assert.Equal(t, victron.EV_Status_Connected, statusOf(t, fakeConn), "resuming via Charging Stopped is not 'charged'")
+
+	evse.mqttReceived("SmartEVSE/State", "Charging")
+	assert.Equal(t, victron.EV_Status_Charging, statusOf(t, fakeConn))
+
+	evse.mqttReceived("SmartEVSE/State", "Connected to EV")
+	assert.Equal(t, victron.EV_Status_Charged, statusOf(t, fakeConn))
+
+	// car wants energy again
+	evse.mqttReceived("SmartEVSE/State", "Charging")
+	assert.Equal(t, victron.EV_Status_Charging, statusOf(t, fakeConn))
+
+	// SmartEVSE stops (e.g. S2 Standby): not "charged"
+	evse.mqttReceived("SmartEVSE/State", "Charging Stopped")
+	evse.mqttReceived("SmartEVSE/State", "Connected to EV")
+	assert.Equal(t, victron.EV_Status_Connected, statusOf(t, fakeConn))
+
+	// unplug clears it
+	evse.mqttReceived("SmartEVSE/State", "Charging")
+	evse.mqttReceived("SmartEVSE/State", "Connected to EV")
+	evse.mqttReceived("SmartEVSE/EVPlugState", "Disconnected")
+	assert.Equal(t, victron.EV_Status_Disconnected, statusOf(t, fakeConn))
+	assert.False(t, evse.carDeclined)
+}
+
 func TestPausedChargerIsNeverReportedCharged(t *testing.T) {
 	evse, fakeConn, now := newChargedTestEV(t)
 
